@@ -105,8 +105,9 @@ arbitrary shell patches, model tools or executable response interpretation.
 That command may consume paid tokens. Use a disposable evaluator with the
 trusted installed Pi release, Node, and a **separate private (0700) trusted agent
 config/auth directory** containing only the operator-approved provider setup.
-Do not mount the ambient `~/.pi/agent`, router, source repos, prior sessions or
-extensions. Configure the dedicated directory outside this suite as you would
+The dedicated directory must not overlap the resolved ambient `~/.pi/agent`
+(itself, an ancestor, or a descendant). Do not mount router, source repos,
+prior sessions or extensions. Configure the directory outside this suite as
 an isolated Pi client; use narrow disposable credentials. For API-key auth,
 `--pi-env OPENAI_API_KEY` (or the appropriate explicitly exported `*_API_KEY`,
 `*_AUTH_TOKEN`, `*_OAUTH_TOKEN`) forwards only that named variable to the Pi

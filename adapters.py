@@ -130,7 +130,7 @@ def validate_pi_args(args, root):
     args.pi_release = args.pi_release.resolve(strict=True)
     args.pi_agent_dir = args.pi_agent_dir.resolve(strict=True)
     ambient_agent = (Path.home() / '.pi/agent').resolve()
-    if (args.pi_agent_dir == ambient_agent or args.pi_agent_dir.is_relative_to(ambient_agent)
+    if (args.pi_agent_dir.is_relative_to(ambient_agent) or ambient_agent.is_relative_to(args.pi_agent_dir)
             or args.pi_agent_dir.is_relative_to(root) or root.is_relative_to(args.pi_agent_dir)
             or not args.pi_agent_dir.is_dir() or args.pi_agent_dir.stat().st_mode & 0o077):
         raise ValueError('use a separate private (0700) agent directory, not ambient Pi or suite resources')

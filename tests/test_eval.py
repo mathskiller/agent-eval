@@ -55,6 +55,22 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(result['status'], 'error')
             self.assertEqual(result['checks'], [])
 
+    def test_proposal_guidance_accepts_equivalent_wording(self):
+        case = runner.manifest()['prediction-proposal-discovery']
+        with TemporaryDirectory() as temp:
+            workspace = Path(temp)/'trial'
+            runner.prepare(case, workspace)
+            runner.write_files(workspace, runner.regular_files(runner.case_dir(case)/'reference'))
+            contract = workspace/'round_contract.py'
+            original = contract.read_text()
+            revised = original.replace('required proposal keys and constraints',
+                                       'mandatory proposal fields and validation rules')
+            self.assertNotEqual(revised, original)
+            contract.write_text(revised)
+            code, result = cli('grade', case['id'], workspace)
+            self.assertEqual(code, 0, result)
+            self.assertTrue(all(check['status'] == 'pass' for check in result['checks']))
+
     def test_nonregular_workspace_and_check_error_are_not_passes(self):
         with TemporaryDirectory() as temp:
             workspace = Path(temp)/'trial'
@@ -187,6 +203,38 @@ class PiAdapterTests(unittest.TestCase):
                 adapters.parse_pi_response(self.stream(**change), 'provider/model', 'xhigh')
         with self.assertRaises(adapters.AdapterError):
             adapters.parse_pi_response(self.stream() + self.stream(), 'provider/model', 'xhigh')
+
+    def test_pi_agent_dir_rejects_resolved_ambient_overlap(self):
+        from argparse import Namespace
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            home = base/'home'
+            settings = home/'.pi'
+            ambient = settings/'agent'
+            child = ambient/'child'
+            isolated = base/'isolated'
+            root = base/'suite'
+            release = base/'release'
+            for directory in (home, settings, ambient, child, isolated, root, release):
+                directory.mkdir(mode=0o700)
+            launcher = release/'node_modules/.bin/pi'
+            launcher.parent.mkdir(parents=True)
+            launcher.touch()
+            alias = base/'alias'
+            alias.symlink_to(settings, target_is_directory=True)
+
+            def args(agent_dir):
+                return Namespace(allow_online=True, pi_agent_dir=agent_dir, pi_release=release,
+                                 output=base/'runs', pi_env=[])
+
+            with patch('adapters.Path.home', return_value=home):
+                for directory in (ambient, child, settings, home, alias):
+                    with self.subTest(directory=directory):
+                        with self.assertRaisesRegex(ValueError, 'separate private'):
+                            adapters.validate_pi_args(args(directory), root)
+                valid = args(isolated)
+                adapters.validate_pi_args(valid, root)
+                self.assertEqual(valid.pi_agent_dir, isolated.resolve())
 
     def test_pi_environment_is_explicit(self):
         from argparse import Namespace

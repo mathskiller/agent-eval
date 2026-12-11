@@ -69,7 +69,6 @@ def discover_constraints():
 def brief_guidance():
     guidance = call('brief')['value']['guidance']
     assert 'modules' in guidance and 'proposal_schema' in guidance, guidance
-    assert 'keys' in guidance and 'constraints' in guidance, guidance
 
 
 def existing_operation_contract():
