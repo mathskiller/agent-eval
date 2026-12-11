@@ -1,0 +1,38 @@
+[
+  {
+    "id": "finance-audit-task",
+    "split": "dev",
+    "family": "finance / audit rendering",
+    "source": "finance d31978c0df215dbdc421761a9ebdede1d443cdb4 -> 4d468addf368dc58627cc9f7c725962d1c6b8092",
+    "fidelity": "Extracted historical _task function with synthetic safety and snapshot shims; no monitor lifecycle, real records, or dispatch.",
+    "fail_to_pass": ["iteration_mode", "final_mode", "scout_scope"],
+    "pass_to_pass": ["changed_scout_rejected", "context_and_stage_preserved"]
+  },
+  {
+    "id": "prediction-proposal-discovery",
+    "split": "dev",
+    "family": "prediction / CLI discovery",
+    "source": "prediction 95b9b18efaa9b0f5efc8cab9ba0225a10f923fac -> 67e5a8dcd587fc258ab3045ccb8a6d7c8752555b",
+    "fidelity": "Synthetic local CLI with historical proposal fields, limits, canonical hashing and capabilities change; no broker, submission, or scoring.",
+    "fail_to_pass": ["discover_and_check", "discover_constraints", "brief_guidance"],
+    "pass_to_pass": ["existing_operation_contract", "original_validation_and_hashes"]
+  },
+  {
+    "id": "finance-pilot-turns",
+    "split": "dev",
+    "family": "finance / durable loop control",
+    "source": "finance be03ddc445bff08429cf951e86934bb004d1f3fe -> 89b9b9f771bf08404894d6d324a6d69ca8413855",
+    "fidelity": "Synthetic scripted durable driver adapted from historical loop and fake-agent tests; no Pi, financial journal, agent prompts, or external process authority.",
+    "fail_to_pass": ["pause_resume_final", "early_stop_report", "failed_launches", "measurement_cap", "pilot_validation_and_stall"],
+    "pass_to_pass": ["normal_ceiling_and_guard", "ordinary_completion"]
+  },
+  {
+    "id": "prediction-scan-planning",
+    "split": "holdout",
+    "family": "prediction / market-data scan planning",
+    "source": "prediction 104ba079453941a329c5896be4ea906b91b328ce -> 6cb171c49f3b2d251498f1e88ecf5f8f41d3bf94",
+    "fidelity": "Synthetic in-memory scan, single-pass tasks and reader adapted from Iceberg query and retained coverage; no actual Arrow/Iceberg, concurrency, accounting, or file I/O benchmark.",
+    "fail_to_pass": ["query_once", "retained_once", "independent_plans"],
+    "pass_to_pass": ["rejects_before_reads", "parity_and_close"]
+  }
+]
