@@ -1,0 +1,203 @@
+"""Offline runner semantics, including first-attempt records and Pi contract."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import adapters
+import sandbox
+import eval as runner
+
+CASE = runner.manifest()['finance-audit-task']
+
+
+def cli(*args):
+    result = subprocess.run([sys.executable, '-B', str(runner.ROOT / 'eval.py'), *map(str, args)],
+                            capture_output=True, text=True, timeout=60)
+    return result.returncode, json.loads(result.stdout)
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_prepare_only_public_files_and_stable_input(self):
+        with TemporaryDirectory() as temp:
+            first, second = Path(temp)/'a', Path(temp)/'b'
+            rc, result = cli('prepare', CASE['id'], first)
+            self.assertEqual(rc, 0, result)
+            self.assertEqual(set(runner.regular_files(first)), {'automation.py', 'TASK.md'})
+            self.assertEqual(first.stat().st_mode & 0o777, 0o700)
+            rc, other = cli('prepare', CASE['id'], second)
+            self.assertEqual(rc, 0, other)
+            self.assertEqual(result['input_sha256'], other['input_sha256'])
+            self.assertEqual(cli('prepare', CASE['id'], first)[0], 2)
+            self.assertEqual(cli('prepare', CASE['id'], runner.ROOT/'trial-never-created')[0], 2)
+            visible = json.loads(adapters.prompt(first, ['automation.py']))
+            self.assertEqual(set(visible), {'task', 'starter'})
+            self.assertEqual(set(visible['starter']), {'automation.py'})
+            self.assertNotIn(CASE['source'], json.dumps(visible))
+
+    def test_grade_separate_copy_and_refuses_linked_files(self):
+        with TemporaryDirectory() as temp:
+            workspace = Path(temp)/'trial'
+            runner.prepare(CASE, workspace)
+            runner.write_files(workspace, runner.regular_files(runner.case_dir(CASE)/'reference'))
+            before = runner.regular_files(workspace)
+            code, result = cli('grade', CASE['id'], workspace)
+            self.assertEqual(code, 0, result)
+            self.assertTrue(all(check['status'] == 'pass' for check in result['checks']))
+            self.assertEqual(runner.regular_files(workspace), before)
+            (workspace/'linked').symlink_to(workspace/'automation.py')
+            code, result = cli('grade', CASE['id'], workspace)
+            self.assertEqual(code, 2, result)
+            self.assertEqual(result['status'], 'error')
+            self.assertEqual(result['checks'], [])
+
+    def test_nonregular_workspace_and_check_error_are_not_passes(self):
+        with TemporaryDirectory() as temp:
+            workspace = Path(temp)/'trial'
+            runner.prepare(CASE, workspace)
+            (workspace/'.git').mkdir()
+            code, result = cli('grade', CASE['id'], workspace)
+            self.assertEqual(code, 2, result)
+            (workspace/'.git').rmdir()
+            invalid_check = {**CASE, 'fail_to_pass': ['missing_check'], 'pass_to_pass': []}
+            result = runner.grade(invalid_check, workspace)
+            self.assertEqual(result['status'], 'error', result)
+            (workspace/'automation.py').write_text('this is not valid Python!')
+            code, result = cli('grade', CASE['id'], workspace)
+            self.assertEqual(code, 1, result)
+            self.assertTrue(all(check['status'] == 'fail' and check['kind'] == 'candidate_exception'
+                                for check in result['checks']))
+
+    def test_patch_validated_before_any_write(self):
+        with TemporaryDirectory() as temp:
+            workspace = Path(temp)/'trial'
+            runner.prepare(CASE, workspace)
+            before = runner.regular_files(workspace)
+            for bad in ('../outside.py', '/outside.py', 'TASK.md', 'new.py'):
+                with self.assertRaises(adapters.InvalidPatch):
+                    adapters.apply_response(workspace, ['automation.py'], json.dumps({'files': {
+                        'automation.py': '# first replacement', bad: 'not admitted'}}))
+                self.assertEqual(runner.regular_files(workspace), before)
+            with self.assertRaises(adapters.InvalidPatch):
+                adapters.apply_response(workspace, ['automation.py'], '{"files":{"automation.py":"\\ud800"}}')
+            self.assertEqual(runner.regular_files(workspace), before)
+            adapters.apply_response(workspace, ['automation.py'], '{"files":{"automation.py":"# replacement"}}')
+            self.assertEqual((workspace/'automation.py').read_text(), '# replacement')
+
+
+class SandboxTests(unittest.TestCase):
+    def test_sandbox_probe_and_fail_closed(self):
+        sandbox.probe()
+        with patch('sandbox.shutil.which', return_value=None):
+            with self.assertRaises(sandbox.SandboxError):
+                sandbox.probe()
+
+    def test_bounded_timeout(self):
+        command = sandbox.base_command() + ['--chdir', '/tmp', '/usr/bin/python3', '-I', '-S', '-c',
+                                            'import time; time.sleep(5)']
+        with self.assertRaises(subprocess.TimeoutExpired):
+            sandbox.execute(command, 0.1)
+
+
+class RunTests(unittest.TestCase):
+    def test_first_attempt_records_errors_and_fresh_inputs(self):
+        with TemporaryDirectory() as temp:
+            output = Path(temp)/'runs'
+            code, summary = cli('run', '--case', CASE['id'], '--adapter', 'fake', '--model', 'fixture/model',
+                                '--thinking', 'high', '--repetitions', '5',
+                                '--fake-outcomes', 'reference,noop,error,timeout,invalid', '--output', output)
+            self.assertEqual(code, 2, summary)
+            self.assertEqual(summary['attempted'], 5)
+            self.assertEqual(summary['passed'], 1)
+            self.assertEqual(summary['pass_at_1'], 0.2)
+            self.assertEqual(summary['outcomes'], {'passed': 1, 'failed': 1, 'adapter_error': 1,
+                                                  'timeout': 1, 'invalid_patch': 1})
+            records = summary['trials']
+            self.assertEqual([record['trial'] for record in records], [1, 2, 3, 4, 5])
+            self.assertEqual(len({record['input_sha256'] for record in records}), 1)
+            self.assertTrue(all(record['attempt'] == 1 for record in records))
+            for record in records:
+                trial = output/CASE['id']/f"{record['trial']:03d}"
+                self.assertEqual(json.loads((trial/'record.json').read_text()), record)
+                self.assertEqual(record['model'], 'fixture/model')
+                self.assertEqual(record['thinking'], 'high')
+                self.assertIn('adapter_seconds', record)
+            self.assertTrue(all(c['status'] == 'pass' for c in records[0]['checks']))
+            self.assertTrue(any(c['status'] == 'fail' for c in records[1]['checks']))
+            self.assertEqual(records[2]['checks'], [])
+            self.assertEqual(json.loads((output/'summary.json').read_text()), summary)
+            self.assertEqual(cli('run', '--case', CASE['id'], '--adapter', 'fake', '--model', 'fixture/model',
+                                 '--thinking', 'high', '--output', output)[0], 2)
+
+    def test_split_selection_and_wrong_answer_exit(self):
+        rc, cases = cli('list', '--split', 'holdout')
+        self.assertEqual(rc, 0, cases)
+        self.assertEqual([c['id'] for c in cases], ['prediction-scan-planning'])
+        with TemporaryDirectory() as temp:
+            code, summary = cli('run', '--split', 'holdout', '--adapter', 'fake', '--model', 'fixture/model',
+                                '--thinking', 'xhigh', '--fake-outcomes', 'noop', '--output', Path(temp)/'runs')
+            self.assertEqual(code, 1, summary)
+            self.assertEqual(summary['pass_at_1'], 0)
+            self.assertEqual(summary['trials'][0]['case'], 'prediction-scan-planning')
+
+    def test_online_requires_consent_without_launch(self):
+        with TemporaryDirectory() as temp:
+            output = Path(temp)/'runs'
+            code, result = cli('run', '--adapter', 'pi', '--model', 'provider/model', '--thinking', 'high', '--output', output)
+            self.assertEqual(code, 2, result)
+            self.assertIn('--allow-online', result['detail'])
+            self.assertFalse(output.exists())
+
+
+class PiAdapterTests(unittest.TestCase):
+    @staticmethod
+    def stream(**changes):
+        message = {'role': 'assistant', 'provider': 'provider', 'model': 'model', 'thinkingLevel': 'xhigh',
+                   'stopReason': 'stop', 'content': [{'type': 'thinking', 'thinking': 'not retained'},
+                                                     {'type': 'text', 'text': '{"files":{}}'}],
+                   'usage': {'input': 20, 'output': 10, 'totalTokens': 30}}
+        message.update(changes)
+        records = [{'type': 'session'}, {'type': 'message_end', 'message': message},
+                   {'type': 'agent_settled', 'aborted': False}]
+        return b''.join(json.dumps(record).encode() + b'\n' for record in records)
+
+    def test_pi_cli_contract_and_reported_identity(self):
+        cmd = adapters.pi_command(Path('/trusted/pi-release'), Path('/private/agent'),
+                                  'provider/model', 'xhigh', 'PUBLIC')
+        for flag in ('--no-tools', '--no-session', '--no-mcp', '--no-extensions', '--no-skills',
+                     '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve', '--offline'):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index('--model')+1], 'model')
+        self.assertEqual(cmd[cmd.index('--provider')+1], 'provider')
+        self.assertEqual(cmd[cmd.index('--thinking')+1], 'xhigh')
+        self.assertIn('--share-net', cmd)
+        self.assertNotIn(str(runner.ROOT), cmd)
+        self.assertEqual(cmd[-1], 'PUBLIC')
+        text, metadata = adapters.parse_pi_response(self.stream(), 'provider/model', 'xhigh')
+        self.assertEqual(text, '{"files":{}}')
+        self.assertEqual(metadata['tokens']['totalTokens'], 30)
+        self.assertEqual(metadata['actual_model'], 'provider/model')
+        for change in ({'model': 'other'}, {'thinkingLevel': 'high'}, {'stopReason': 'error'},
+                       {'content': [{'type': 'toolCall'}]}):
+            with self.assertRaises(adapters.AdapterError):
+                adapters.parse_pi_response(self.stream(**change), 'provider/model', 'xhigh')
+        with self.assertRaises(adapters.AdapterError):
+            adapters.parse_pi_response(self.stream() + self.stream(), 'provider/model', 'xhigh')
+
+    def test_pi_environment_is_explicit(self):
+        from argparse import Namespace
+        args = Namespace(pi_env=['EXAMPLE_API_KEY'], pi_release=Path('/trusted'), pi_agent_dir=Path('/dedicated'),
+                         model='provider/model', thinking='xhigh', timeout=3)
+        with patch.dict(os.environ, {'EXAMPLE_API_KEY': 'synthetic-only', 'UNRELATED_SECRET': 'not passed'}), \
+             patch('adapters.execute', return_value=subprocess.CompletedProcess([], 0, self.stream(), b'')) as execute:
+            text, _ = adapters.pi_response(args, 'PUBLIC')
+            self.assertEqual(text, '{"files":{}}')
+            self.assertEqual(execute.call_args.kwargs['env'], {'EXAMPLE_API_KEY': 'synthetic-only'})
+
+
+if __name__ == '__main__':
+    unittest.main()
