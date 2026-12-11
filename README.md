@@ -129,6 +129,22 @@ match exactly. Missing/mismatched identity, abnormal completion, or multiple
 assistant attempts are adapter errors. Extension-defined virtual/router models
 are intentionally unsupported; use exact physical provider/model IDs.
 
+Nonzero Pi exits record the process status and a fixed reported diagnostic
+category only (`unknown_provider`, `missing_client_api_key`,
+`sandbox_startup_error`, or `unclassified`); raw client output is not retained.
+These categories are not evidence of model quality or provider/account failure.
+For operator-only setup diagnosis, in the network-disabled isolated client
+with the same dedicated state and explicitly selected credentials, use Pi's
+`--offline --list-models <model-id>` instead of sending a prompt. Check for
+an exact provider/model row, not a fuzzy match. If unavailable, stop and
+resolve the dedicated client setup before authorizing a separate new run;
+never retry a recorded first attempt. A listed model does not establish live
+provider readiness.
+
+The installed-client error regression can be run with
+`AGENT_EVAL_TEST_PI_RELEASE="$PI_RELEASE" python3 -B -m unittest discover -s tests -v`.
+It uses empty temporary agent state, no credentials and a disabled network.
+
 Example Bash sequence (enter the exact Sol and Terra provider/IDs supported by
 your dedicated Pi client; no code changes or router settings needed):
 

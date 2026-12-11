@@ -111,6 +111,19 @@ def parse_pi_response(raw, model, thinking):
         raise AdapterError('invalid Pi JSON event stream') from exc
 
 
+def pi_exit_category(stderr):
+    """Classify recognized startup diagnostics without retaining client output."""
+    for line in stderr.splitlines():
+        line = line.strip().lower()
+        if line.startswith(b'bwrap:'):
+            return 'sandbox_startup_error'
+        if line.startswith(b'error: unknown provider '):
+            return 'unknown_provider'
+        if line.startswith((b'no api key found for ', b'error: no api key found for ')):
+            return 'missing_client_api_key'
+    return 'unclassified'
+
+
 def pi_response(args, task):
     # Credentials are selected explicitly by the operator, never inherited or
     # recorded. The trusted Pi client has credentials; the model has no tools.
@@ -118,7 +131,8 @@ def pi_response(args, task):
     result = execute(pi_command(args.pi_release, args.pi_agent_dir, args.model, args.thinking, task),
                      args.timeout, env=env, output_limit=32 * 1024**2, memory_limit=None)
     if result.returncode != 0:
-        raise AdapterError(f'Pi exited {result.returncode}; inspect dedicated client setup separately')
+        category = pi_exit_category(result.stderr)
+        raise AdapterError(f'Pi exited {result.returncode}; category={category}; inspect dedicated client setup separately')
     return parse_pi_response(result.stdout, args.model, args.thinking)
 
 

@@ -236,6 +236,48 @@ class PiAdapterTests(unittest.TestCase):
                 adapters.validate_pi_args(valid, root)
                 self.assertEqual(valid.pi_agent_dir, isolated.resolve())
 
+    def test_pi_nonzero_exit_reports_only_allowlisted_category(self):
+        from argparse import Namespace
+        args = Namespace(pi_env=[], pi_release=Path('/trusted'), pi_agent_dir=Path('/dedicated'),
+                         model='provider/model', thinking='high', timeout=3)
+        examples = (
+            (b'Error: Unknown provider "synthetic-private-marker".\n', 'unknown_provider'),
+            (b'No API key found for synthetic-private-marker.\n', 'missing_client_api_key'),
+            (b'bwrap: synthetic-private-marker\n', 'sandbox_startup_error'),
+            (b'Warning: No models available.\nUnexpected synthetic-private-marker\n', 'unclassified'),
+        )
+        for stderr, category in examples:
+            with self.subTest(category=category), patch('adapters.execute', return_value=
+                    subprocess.CompletedProcess([], 1, b'synthetic-private-marker', stderr)):
+                with self.assertRaises(adapters.AdapterError) as failure:
+                    adapters.pi_response(args, 'PUBLIC')
+                self.assertEqual(str(failure.exception),
+                                 f'Pi exited 1; category={category}; inspect dedicated client setup separately')
+
+    def test_installed_pi_exit_categories_offline(self):
+        from argparse import Namespace
+        release = os.environ.get('AGENT_EVAL_TEST_PI_RELEASE')
+        if not release:
+            self.skipTest('set AGENT_EVAL_TEST_PI_RELEASE to a trusted installed Pi release')
+
+        def offline_execute(command, *args, **kwargs):
+            self.assertIn('--unshare-all', command)
+            self.assertNotIn('--share-net', command)
+            self.assertEqual(kwargs['env'], {})
+            return sandbox.execute(command, *args, **kwargs)
+
+        for model, category in (
+            ('agent-eval-nonexistent-provider/sentinel', 'unknown_provider'),
+            ('openai-codex/agent-eval-nonexistent-model-sentinel', 'missing_client_api_key'),
+        ):
+            with self.subTest(category=category), TemporaryDirectory() as temp, \
+                 patch('adapters.base_command', return_value=sandbox.base_command()), \
+                 patch('adapters.execute', side_effect=offline_execute):
+                args = Namespace(pi_env=[], pi_release=Path(release).resolve(strict=True),
+                                 pi_agent_dir=Path(temp), model=model, thinking='high', timeout=15)
+                with self.assertRaisesRegex(adapters.AdapterError, f'category={category}'):
+                    adapters.pi_response(args, 'Credential-free diagnostic sentinel.')
+
     def test_pi_environment_is_explicit(self):
         from argparse import Namespace
         args = Namespace(pi_env=['EXAMPLE_API_KEY'], pi_release=Path('/trusted'), pi_agent_dir=Path('/dedicated'),
